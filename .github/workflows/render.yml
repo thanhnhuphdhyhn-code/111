@@ -1,0 +1,83 @@
+# Dat file nay o .github/workflows/render.yml ; project.zip de o thu muc goc cua kho.
+name: render
+on:
+  workflow_dispatch:
+    inputs:
+      fps: {description: "fps", default: "30"}
+      size: {description: "Kich thuoc", default: "1920x1080"}
+env: {FPS: "${{ inputs.fps }}", SIZE: "${{ inputs.size }}", SS: "1.25", SAMPLES: "1", PYTHONUNBUFFERED: "1", LIBGL_ALWAYS_SOFTWARE: "1"}
+jobs:
+  audit:                                   # soat loi truoc: con xuyen vat / lo lung thi dung ngay, khong ton gio render
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - name: Cai dat
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libegl1 libgl1 libgl1-mesa-dri libegl-mesa0 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libice6 fonts-dejavu-core unzip
+          pip install -q bpy==5.2.6 numpy==2.5.5 pillow==13.0.0
+          mkdir -p film && unzip -q -o project.zip -d film
+          for f in phim.py boi_canh.py nhan_vat.py quai.py nha_ba.npz voice.mp3 lib/film.py; do test -f "film/$f" || { echo "THIEU $f trong project.zip"; exit 1; }; done
+          echo "W=${SIZE%x*}" >> "$GITHUB_ENV"; echo "H=${SIZE#*x}" >> "$GITHUB_ENV"
+      - run: cd film && python phim.py audit
+      - uses: actions/upload-artifact@v4
+        with: {name: plan, path: film/plan.json}
+  render:
+    needs: audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: {part: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - name: Cai dat
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libegl1 libgl1 libgl1-mesa-dri libegl-mesa0 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libice6 fonts-dejavu-core unzip
+          pip install -q bpy==5.2.6 numpy==2.5.5 pillow==13.0.0
+          mkdir -p film && unzip -q -o project.zip -d film
+          echo "W=${SIZE%x*}" >> "$GITHUB_ENV"; echo "H=${SIZE#*x}" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with: {name: plan, path: film}
+      - name: Render (chay lai toi da 3 lan, khung da xong thi bo qua)
+        run: |
+          cd film
+          for i in 1 2 3; do
+            if python phim.py render ${{ matrix.part }} 20 frames > log.txt 2>&1; then ok=1; else ok=0; fi
+            grep -v "Saved:\|EGL" log.txt | tail -n 25 || true
+            if [ "$ok" = 1 ]; then exit 0; fi
+            echo "lan $i loi, thu lai"
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with: {name: "frames-${{ matrix.part }}", path: "film/frames/*.png", retention-days: 3, compression-level: 0}
+  merge:
+    needs: render
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - name: Cai dat
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg libegl1 libgl1 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libice6 unzip
+          pip install -q bpy==5.2.6 numpy==2.5.5 pillow==13.0.0
+          mkdir -p film && unzip -q -o project.zip -d film
+      - uses: actions/download-artifact@v4
+        with: {name: plan, path: film}
+      - uses: actions/download-artifact@v4
+        with: {pattern: "frames-*", path: film/frames, merge-multiple: true}
+      - name: Ghep hinh va giong doc
+        run: |
+          cd film
+          python phim.py merge frames voice.mp3 phim.mp4
+          ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=width,height,r_frame_rate,nb_read_packets:format=duration,size -of default=nw=1 phim.mp4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: phim, path: film/phim.mp4, if-no-files-found: warn, compression-level: 0}
